@@ -1,0 +1,88 @@
+# pencode-rust-wasm-preview-v5
+name: Web Preview (Slint Rust WASM)
+
+on:
+  push:
+    branches: [ "main", "master", "builds/**" ]
+  workflow_dispatch:
+
+concurrency:
+  group: rust-wasm-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_preview:
+    name: Build Slint WASM Web Preview
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Rust WASM Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Rust & Mitts Build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache Mitts Build System
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/mitts
+            ~/.cache/mitts
+          key: ${{ runner.os }}-mitts-cache-v1
+
+      - name: Cache wasm-bindgen
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/wasm-bindgen*
+          key: ${{ runner.os }}-wasm-bindgen-v0.2
+
+      - name: Build Slint WASM Preview
+        run: |
+          set -e
+          mkdir -p _web_dist
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if [ -d "dist" ] && [ -f "dist/index.html" ]; then
+            cp -r dist/* _web_dist/
+          elif [ -f "index.html" ]; then
+            cp index.html _web_dist/index.html
+          fi
+          if [ -d "assets" ]; then cp -r assets _web_dist/assets; fi
+          if [ -d "public" ]; then cp -r public/* _web_dist/ 2>/dev/null || true; fi
+          if ! command -v mitts >/dev/null 2>&1; then
+            (git clone --depth 1 https://github.com/alex09x/mitts.git /tmp/mitts && cargo install --path /tmp/mitts --locked && rm -rf /tmp/mitts) || true
+          fi
+          if grep -q "wasm-bindgen" "Cargo.toml" 2>/dev/null; then
+            if ! command -v wasm-bindgen >/dev/null 2>&1; then
+              cargo install wasm-bindgen-cli --locked || cargo install wasm-bindgen-cli
+            fi
+            mkdir -p _web_dist/pkg
+            (mitts build --lib --release --target wasm32-unknown-unknown || cargo build --lib --release --target wasm32-unknown-unknown)
+            WASM_FILE="$(find target -path '*/wasm32-unknown-unknown/release/*.wasm' 2>/dev/null | head -n 1 || true)"
+            if [ -n "$WASM_FILE" ]; then
+              wasm-bindgen "$WASM_FILE" --out-dir _web_dist/pkg --target web
+            fi
+          fi
+          if [ ! -f "_web_dist/index.html" ]; then
+            JS_ENTRY="$(ls _web_dist/pkg/*.js 2>/dev/null | head -n 1 | xargs -r basename || true)"
+            if [ -n "$JS_ENTRY" ]; then
+              printf '%s\n' \
+                '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' \
+                '<style>html,body,canvas{margin:0;padding:0;width:100%;height:100%;background:#0d1117;overflow:hidden}</style></head>' \
+                "<body><canvas id=\"canvas\"></canvas><script type=\"module\">import init from './pkg/$JS_ENTRY';init();</script></body></html>" \
+                > _web_dist/index.html
+            else
+              printf '%s\n' '<h1>Slint Rust Preview</h1>' > _web_dist/index.html
+            fi
+          fi
+          ls -lh _web_dist/
+
+      - name: Upload Web Dist Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: _web_dist/
+          compression-level: 1

@@ -1,0 +1,67 @@
+# pencode-rust-linux-v4
+name: Slint Rust Linux Build
+
+on:
+  push:
+    branches: [ "main", "master", "builds/**" ]
+  workflow_dispatch:
+
+concurrency:
+  group: rust-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_linux:
+    name: Build Slint Rust Linux App
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Install Slint Linux System Deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-xcb1
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust & Mitts Build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache Mitts Build System
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/mitts
+            ~/.cache/mitts
+          key: ${{ runner.os }}-mitts-cache-v1
+
+      - name: Install Optional Mitts Accelerator
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v mitts >/dev/null 2>&1; then
+            (git clone --depth 1 https://github.com/alex09x/mitts.git /tmp/mitts && cargo install --path /tmp/mitts --locked && rm -rf /tmp/mitts) || true
+          fi
+
+      - name: Build Slint Linux Release
+        run: |
+          set -e
+          mkdir -p _linux_out/stage
+          export PATH="$HOME/.cargo/bin:$PATH"
+          (mitts build --release || cargo build --release)
+          if [ -d "target/release" ]; then
+            find target/release -maxdepth 1 -type f -executable ! -name "*.so" ! -name "*.d" -exec cp {} _linux_out/stage/ \;
+          fi
+          if [ -z "$(ls -A _linux_out/stage 2>/dev/null)" ]; then
+            echo "ERROR: No Linux executable produced in target/release" && exit 1
+          fi
+          tar -czf _linux_out/app-linux.tar.gz -C _linux_out/stage .
+          ls -lh _linux_out/
+
+      - name: Upload Linux Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-linux
+          path: _linux_out/app-linux.tar.gz
+          compression-level: 1

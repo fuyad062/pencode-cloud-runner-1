@@ -1,0 +1,54 @@
+# pencode-rust-windows-v4
+name: Slint Rust Windows Build
+
+on:
+  push:
+    branches: [ "main", "master", "builds/**" ]
+  workflow_dispatch:
+
+concurrency:
+  group: rust-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_windows:
+    name: Build Slint Rust Windows App
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust & Mitts Build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache Mitts Build System
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/mitts.exe
+            ~/.cache/mitts
+          key: ${{ runner.os }}-mitts-cache-v1
+
+      - name: Build Slint Windows Executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path _win_out/stage | Out-Null
+          if (Get-Command mitts -ErrorAction SilentlyContinue) { mitts build --release } else { cargo build --release }
+          if (Test-Path "target/release") {
+            Get-ChildItem -Path "target/release" -Filter "*.exe" -File | Copy-Item -Destination _win_out/stage/ -Force
+          }
+          if ((Get-ChildItem -Path _win_out/stage -File | Measure-Object).Count -eq 0) {
+            throw "ERROR: No Windows .exe produced in target/release"
+          }
+          Compress-Archive -Path _win_out/stage/* -DestinationPath _win_out/app-windows.zip -CompressionLevel Fastest -Force
+          Get-ChildItem _win_out
+
+      - name: Upload Windows Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-windows
+          path: _win_out/app-windows.zip
+          compression-level: 1
